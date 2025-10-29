@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-const int MAX_QUERIES = 500 * 500;
+const int MAX_ATRACTIONS = 5;
+const int MAX_QUERIES = 20;
+const int MAX_QUEUE_SPOT = 125;
 
 const int TAG_QUERY = 1;
 const int TAG_ANSWER = 2;
@@ -12,7 +14,6 @@ const int TAG_DONE = 3;
 typedef struct {
   int capacity;
   double round_minutes;
-  int people_in_queue;
 } AtractionInfo;
 
 typedef struct {
@@ -21,29 +22,44 @@ typedef struct {
   int round;
 } QueryAnswer;
 
-double calcular_tiempo_espera(int posicion, AtractionInfo *atraccion) {
-  int ronda = (int)ceil((double)(posicion + 1) / atraccion->capacity);
-  return (ronda - 1) * atraccion->round_minutes;
+typedef struct {
+  int position;
+  int atraction_idx;
+} Query;
+
+double calcular_tiempo_espera(int posicion, AtractionInfo *atraction) {
+  int round = (int)ceil((double)(posicion + 1) / atraction->capacity);
+  return (round - 1) * atraction->round_minutes;
 }
 
-void proceso_master(AtractionInfo *atraction, int num_workers) {
+void proceso_master(AtractionInfo *atractions, int num_workers) {
   printf("=== Sistema de Consultas de Cola - Parque Temático ===\n\n");
-  printf("Configuración:\n");
-  printf("  - Capacidad: %d personas/ronda\n", atraction->capacity);
-  printf("  - Duración: %.1f minutos/ronda\n", atraction->round_minutes);
-  printf("  - Personas en cola: %d\n\n", atraction->people_in_queue);
+  for (int i = 0; i < MAX_ATRACTIONS; i++) {
+    AtractionInfo item = atractions[i];
+    printf("Configuración (%d):\n", i + 1);
+    printf("  - Capacidad: %d personas/ronda\n", item.capacity);
+    printf("  - Duración: %.1f minutos/ronda\n", item.round_minutes);
+  }
+  printf("\n");
 
   int query_count = 0;
 
   // Simular consultas de diferentes personas
   printf("Procesando consultas...\n\n");
 
+  Query queries[MAX_QUERIES] = {};
+
   for (int i = 0; i < MAX_QUERIES; i++) {
-    int position = (rand() % atraction->people_in_queue) + 1;
+    int position = (rand() % MAX_QUEUE_SPOT) + 1;
+    int atraction = (rand() % MAX_ATRACTIONS);
     int worker_id = (i % num_workers) + 1;
 
+    queries[i].position = position;
+    queries[i].atraction_idx = atraction;
+
     // Enviar consulta
-    MPI_Send(&position, 1, MPI_INT, worker_id, TAG_QUERY, MPI_COMM_WORLD);
+    MPI_Send(queries + i, sizeof(Query), MPI_BYTE, worker_id, TAG_QUERY,
+             MPI_COMM_WORLD);
   }
 
   for (int i = 0; i < MAX_QUERIES; i++) {
@@ -54,9 +70,11 @@ void proceso_master(AtractionInfo *atraction, int num_workers) {
     MPI_Recv(&answer, sizeof(QueryAnswer), MPI_BYTE, worker_id, TAG_ANSWER,
              MPI_COMM_WORLD, &status);
 
-    printf("Consulta %2d | Posición: %3d | Ronda: %2d | Espera: %.1f min | "
-           "Worker: %d\n",
-           i + 1, answer.position, answer.round, answer.wait_time, worker_id);
+    printf("Consulta %2d | Posición: %4d | Ronda: %3d | Espera: %6.1f min | "
+           "Atraction Idx: %2d | "
+           "Worker: %2d\n",
+           i + 1, answer.position, answer.round, answer.wait_time,
+           queries[i].atraction_idx, worker_id);
 
     query_count++;
   }
@@ -71,15 +89,15 @@ void proceso_master(AtractionInfo *atraction, int num_workers) {
   printf("\nTotal de consultas procesadas: %d\n", query_count);
 }
 
-void proceso_worker(int rank, AtractionInfo *atraction) {
+void proceso_worker(int rank, AtractionInfo *atractions) {
   int query_count = 0;
 
   while (1) {
-    int position;
     MPI_Status status;
 
     // Recibir consulta o señal de terminar
-    MPI_Recv(&position, 1, MPI_INT, 0, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
+    MPI_Probe(0, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
+    // MPI_Recv(&position, 1, MPI_INT, 0, MPI_ANY_TAG, MPI_COMM_WORLD, &status);
 
     if (status.MPI_TAG == TAG_DONE) {
       printf("Worker %d: Finalizando. Consultas atendidas: %d\n", rank,
@@ -87,11 +105,25 @@ void proceso_worker(int rank, AtractionInfo *atraction) {
       break;
     }
 
+    Query query;
+    MPI_Recv(&query, sizeof(Query), MPI_BYTE, 0, TAG_QUERY, MPI_COMM_WORLD,
+             &status);
+
+    // printf("Received query: - Position: %d - Atraction: %d\n",
+    // query.position,
+    //        query.atraction_idx);
+
     // Procesar consulta
     QueryAnswer answer;
-    answer.position = position;
-    answer.wait_time = calcular_tiempo_espera(position - 1, atraction);
-    answer.round = (int)ceil((double)position / atraction->capacity);
+    AtractionInfo atraction = atractions[query.atraction_idx];
+    // printf("Equivalent atraction (%d): { Capacity: %d, Minutes: %.2f, People:
+    // "
+    //        "%d }\n",
+    //        query.atraction_idx, atraction.capacity, atraction.round_minutes,
+    //        atraction.people_in_queue);
+    answer.position = query.position;
+    answer.wait_time = calcular_tiempo_espera(query.position - 1, &atraction);
+    answer.round = (int)ceil((double)query.position / atraction.capacity);
 
     // Enviar respuesta
     MPI_Send(&answer, sizeof(QueryAnswer), MPI_BYTE, 0, TAG_ANSWER,
@@ -117,22 +149,19 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  AtractionInfo atraction;
-
   // Inicializar datos
-  if (rank == 0) {
-    srand(6969);
-    atraction.capacity = 5;
-    atraction.round_minutes = 2.0;
-    atraction.people_in_queue = 15;
+  AtractionInfo atractions[MAX_ATRACTIONS] = {};
+  for (int i = 0; i < MAX_ATRACTIONS; i++) {
+    atractions[i].capacity = rand() % 25;
+    atractions[i].round_minutes = 1.0 * (rand() % 10);
   }
 
-  MPI_Bcast(&atraction, sizeof(AtractionInfo), MPI_BYTE, 0, MPI_COMM_WORLD);
+  // MPI_Bcast(&atractions, sizeof(AtractionInfo), MPI_BYTE, 0, MPI_COMM_WORLD);
 
   if (rank == 0) {
-    proceso_master(&atraction, size - 1);
+    proceso_master(atractions, size - 1);
   } else {
-    proceso_worker(rank, &atraction);
+    proceso_worker(rank, atractions);
   }
 
   MPI_Finalize();
