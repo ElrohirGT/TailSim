@@ -27,9 +27,15 @@ typedef struct {
   int atraction_idx;
 } Query;
 
-double calcular_tiempo_espera(int posicion, AtractionInfo *atraction) {
-  int round = (int)ceil((double)(posicion + 1) / atraction->capacity);
-  return (round - 1) * atraction->round_minutes;
+double compute_waiting_time(int position, AtractionInfo *atraction) {
+  int round = (int)ceil((double)position / atraction->capacity);
+  double time_waiting = (round - 1) * atraction->round_minutes;
+
+  if (time_waiting < 0) {
+    time_waiting = 0;
+  }
+
+  return time_waiting;
 }
 
 void proceso_master(AtractionInfo *atractions, int num_workers) {
@@ -122,7 +128,7 @@ void proceso_worker(int rank, AtractionInfo *atractions) {
     //        query.atraction_idx, atraction.capacity, atraction.round_minutes,
     //        atraction.people_in_queue);
     answer.position = query.position;
-    answer.wait_time = calcular_tiempo_espera(query.position - 1, &atraction);
+    answer.wait_time = compute_waiting_time(query.position - 1, &atraction);
     answer.round = (int)ceil((double)query.position / atraction.capacity);
 
     // Enviar respuesta
